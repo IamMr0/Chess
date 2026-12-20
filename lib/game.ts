@@ -1,10 +1,10 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Chess } from "chess.js";
 import type { Pool, PoolClient } from "pg";
 import { database, gameTransaction } from "@/lib/db";
 import { ratingChangeFor, whiteEloDelta } from "@/lib/elo";
-import type { GameMode, GameMove, GameView, PlayerSeat, RecentGame, Seat } from "@/lib/game-types";
+import type { GameMode, GameMove, GameView, PlayerSeat, RecentGame, Seat, SideChoice } from "@/lib/game-types";
 import { gameResult, replayMoves, type Outcome } from "@/lib/game-result";
 import { chooseBotMove } from "@/lib/chess-agent";
 import { BotMoveError, isModelInstalled } from "@/lib/ollama";
@@ -77,6 +77,13 @@ function seatFor(game: GameRow, { userId, token }: PlayerAccess): PlayerSeat | n
   return null;
 }
 
+function openFriendSeat(game: GameRow): Seat | null {
+  if (game.mode !== "friend") return null;
+  if (!game.white_token_hash && !game.white_user_id) return "w";
+  if (!game.black_token_hash && !game.black_user_id) return "b";
+  return null;
+}
+
 function playerDetails(game: GameRow, seat: PlayerSeat | null, result: string | null) {
   return {
     seat,
@@ -94,13 +101,14 @@ function view(
   chess = replayMoves(game.moves),
   result = gameResult(chess, game.resigned).result,
 ): GameView {
-  const waiting = game.mode === "friend" && !game.black_token_hash && !game.black_user_id;
+  const openSeat = openFriendSeat(game);
   return {
     code: game.code,
     mode: game.mode,
     model: game.model,
     ...playerDetails(game, seat, result),
-    status: result ? "finished" : waiting ? "waiting" : "active",
+    openSeat,
+    status: result ? "finished" : openSeat ? "waiting" : "active",
     fen: chess.fen(),
     turn: chess.turn(),
     inCheck: chess.inCheck(),
@@ -126,6 +134,7 @@ export async function createGame(
   difficulty: Difficulty | null,
   userId?: string,
   rated = true,
+  side: SideChoice = "w",
 ) {
   if (model) {
     const installed = await isModelInstalled(model).catch(() => {
@@ -137,14 +146,18 @@ export async function createGame(
   const db = await database();
   const guest = userId ? null : newSeatToken();
   const ratedRoom = mode === "friend" && !!userId && rated;
+  const seat = mode === "local" ? "both" : side === "random" ? (randomInt(2) === 0 ? "w" : "b") : side;
+  const white = seat !== "b";
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const { rows } = await db.query<GameRow>(
-      `INSERT INTO chess_games (code, mode, model, difficulty, white_token_hash, white_user_id, rated, outcome)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'active') ON CONFLICT (code) DO NOTHING RETURNING *`,
-      [newCode(), mode, model, difficulty, guest?.hash, userId, ratedRoom],
+      `INSERT INTO chess_games (
+         code, mode, model, difficulty, white_token_hash, white_user_id, black_token_hash, black_user_id, rated, outcome
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active') ON CONFLICT (code) DO NOTHING RETURNING *`,
+      [newCode(), mode, model, difficulty, white ? guest?.hash : null, white ? userId : null,
+        white ? null : guest?.hash, white ? null : userId, ratedRoom],
     );
     const game = rows[0];
-    if (game) return { game: view(game, mode === "local" ? "both" : "w"), token: guest?.token };
+    if (game) return { game: view(game, seat), token: guest?.token };
   }
   throw new Error("Could not allocate a chess room code");
 }
@@ -157,14 +170,14 @@ export async function getGame(code: string, access: PlayerAccess): Promise<GameV
 // Polling and the recent-games list can otherwise replay hundreds of moves
 // on every read. Cache only the derived board state of committed versions.
 // Always read the current row and check the viewer's seat separately.
-const positions = new Map<string, Pick<GameView, "version" | "status" | "fen" | "turn" | "inCheck" | "result">>();
+const positions = new Map<string, Pick<GameView, "version" | "status" | "openSeat" | "fen" | "turn" | "inCheck" | "result">>();
 
 function readView(game: GameRow, seat: PlayerSeat | null): GameView {
   const { code, mode, model, moves } = game;
   let position = positions.get(code);
   if (position?.version !== game.version) {
-    const { version, status, fen, turn, inCheck, result } = view(game, seat);
-    position = { version, status, fen, turn, inCheck, result };
+    const { version, status, openSeat, fen, turn, inCheck, result } = view(game, seat);
+    position = { version, status, openSeat, fen, turn, inCheck, result };
     positions.set(code, position);
     if (positions.size > 128) positions.delete(positions.keys().next().value!);
   }
@@ -257,18 +270,20 @@ export async function joinGame(code: string, access: PlayerAccess) {
     const game = await readGame(db, code, true);
     const seat = seatFor(game, access);
     if (seat) return { game: view(game, seat) };
-    if (game.mode !== "friend" || game.black_token_hash || game.black_user_id) {
+    const openSeat = openFriendSeat(game);
+    if (!openSeat) {
       throw new GameError(409, "This game has no open seat.");
     }
 
+    const color = openSeat === "w" ? "white" : "black";
     const guest = access.userId ? null : newSeatToken();
     const { rows } = await db.query<GameRow>(
-      `UPDATE chess_games SET black_token_hash = $2, black_user_id = $3,
+      `UPDATE chess_games SET ${color}_token_hash = $2, ${color}_user_id = $3,
           rated = rated AND $3::uuid IS NOT NULL, version = version + 1, updated_at = now()
        WHERE code = $1 RETURNING *`,
       [code, guest?.hash, access.userId],
     );
-    return { game: view(rows[0], "b"), token: guest?.token };
+    return { game: view(rows[0], openSeat), token: guest?.token };
   });
 }
 
@@ -342,13 +357,13 @@ async function claimBotTurn(
 
     const chess = replayMoves(game.moves);
     const current = view(game, seat, chess);
-    // Bot games have no join transition, so version is the number of plies.
-    // A completed bot turn is a black move at the submitted version's index.
-    if (version < game.version && version % 2 === 1 && game.moves[version]) {
+    // Each move is saved at the index of the game version before it was played.
+    const requestedTurn = version % 2 === 0 ? "w" : "b";
+    if (requestedTurn !== seat && version < game.version && game.moves[version]) {
       return { kind: "complete", current } as const;
     }
     if (game.version !== version) throw new GameError(409, "The game changed. Refresh and try again.");
-    if (current.status !== "active" || chess.turn() !== "b") {
+    if (current.status !== "active" || chess.turn() === seat) {
       throw new GameError(409, "It is not the bot's turn.");
     }
     const { rowCount } = await db.query(

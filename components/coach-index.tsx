@@ -55,7 +55,7 @@ function RecentGames({ signedIn }: { signedIn: boolean }) {
             <span className="chapter-piece"><PixelPiece type={game.mode === "bot" ? "r" : "n"} color={game.seat === "b" ? "b" : "w"} /></span>
             <span className="coach-room-name">
               <strong>{game.mode === "local" ? "Pass & play" : game.difficulty ? `${levels[game.difficulty].label} · ${game.model}` : "Friends match"}</strong>
-              <span>{game.result ?? (game.status === "waiting" ? "Waiting for Black" : "In progress")} · {game.code}</span>
+              <span>{game.result ?? (game.status === "waiting" ? "Waiting for opponent" : "In progress")} · {game.code}</span>
             </span>
             <span className="coach-opening">{game.opening}{game.plies > 6 ? " …" : ""}</span>
             <span className="coach-open">{ready ? "Review" : "Resume"} <Icon name="arrow" /></span>

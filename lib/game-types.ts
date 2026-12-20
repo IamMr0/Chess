@@ -3,6 +3,7 @@ import type { RatingChange } from "./elo.ts";
 
 export type GameMode = "local" | "friend" | "bot";
 export type Seat = "w" | "b";
+export type SideChoice = Seat | "random";
 export type PlayerSeat = Seat | "both";
 
 export type GameMove = {
@@ -18,6 +19,7 @@ export type GameView = {
   model: string | null;
   difficulty: Difficulty | null;
   seat: PlayerSeat | null;
+  openSeat: Seat | null;
   accountSeat: boolean;
   rated: boolean;
   ratingChange: RatingChange | null;

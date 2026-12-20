@@ -63,8 +63,7 @@ export async function database(): Promise<Pool> {
         bot_claim text,
         bot_claim_until timestamptz,
         CHECK ((mode = 'bot') = (model IS NOT NULL)),
-        CHECK ((bot_claim IS NULL) = (bot_claim_until IS NULL)),
-        CHECK (mode = 'friend' OR black_token_hash IS NULL)
+        CHECK ((bot_claim IS NULL) = (bot_claim_until IS NULL))
       )
     `);
     // Upgrade existing two-mode tables and initialize new ones under the same lock.
@@ -78,16 +77,11 @@ export async function database(): Promise<Pool> {
           ADD CONSTRAINT chess_games_supported_mode CHECK (mode IN ('local', 'friend', 'bot'))
       `);
     }
-    // Each occupied seat belongs to a signed-in user or to a guest cookie.
-    // The constraints also cover rooms created before accounts existed.
     await client.query(`
       ALTER TABLE chess_games
         ALTER COLUMN white_token_hash DROP NOT NULL,
-        ADD COLUMN IF NOT EXISTS white_user_id uuid REFERENCES chess_users(id)
-          CHECK (num_nonnulls(white_user_id, white_token_hash) = 1),
-        ADD COLUMN IF NOT EXISTS black_user_id uuid REFERENCES chess_users(id)
-          CHECK (black_user_id IS NULL OR
-            (mode = 'friend' AND black_token_hash IS NULL AND black_user_id IS DISTINCT FROM white_user_id)),
+        ADD COLUMN IF NOT EXISTS white_user_id uuid REFERENCES chess_users(id),
+        ADD COLUMN IF NOT EXISTS black_user_id uuid REFERENCES chess_users(id),
         ADD COLUMN IF NOT EXISTS difficulty text CHECK (difficulty IS NULL OR
           (mode = 'bot' AND difficulty IN ('beginner', 'casual', 'intermediate', 'advanced', 'expert', 'grandmaster'))),
         ADD COLUMN IF NOT EXISTS resigned text CHECK (resigned IN ('w', 'b')),
@@ -108,6 +102,42 @@ export async function database(): Promise<Pool> {
         analysis jsonb NOT NULL
       )
     `);
+    const seatConstraints = await client.query(
+      "SELECT 1 FROM pg_constraint WHERE conrelid = 'chess_games'::regclass AND conname = 'chess_games_seats'",
+    );
+    if (!seatConstraints.rowCount) {
+      // PostgreSQL assigned names to the old checks. Match their columns to support both
+      // fresh installs and older databases that added the account columns later.
+      const { rows } = await client.query<{ statement: string }>(`
+        SELECT format('ALTER TABLE chess_games DROP CONSTRAINT %I', conname) AS statement
+        FROM pg_constraint
+        WHERE conrelid = 'chess_games'::regclass AND contype = 'c'
+          AND ARRAY(
+            SELECT attname::text FROM pg_attribute
+            WHERE attrelid = conrelid AND attnum = ANY(conkey)
+            ORDER BY attname
+          ) IN (
+            ARRAY['black_token_hash', 'mode'],
+            ARRAY['white_token_hash', 'white_user_id'],
+            ARRAY['black_token_hash', 'black_user_id', 'mode', 'white_user_id']
+          )
+      `);
+      for (const { statement } of rows) await client.query(statement);
+
+      await client.query(`
+        ALTER TABLE chess_games ADD CONSTRAINT chess_games_seats CHECK (
+          num_nonnulls(white_user_id, white_token_hash) <= 1
+          AND num_nonnulls(black_user_id, black_token_hash) <= 1
+          AND (black_user_id IS NULL OR black_user_id IS DISTINCT FROM white_user_id)
+          AND CASE mode
+            WHEN 'local' THEN num_nonnulls(white_user_id, white_token_hash) = 1
+              AND num_nonnulls(black_user_id, black_token_hash) = 0
+            WHEN 'bot' THEN num_nonnulls(white_user_id, white_token_hash, black_user_id, black_token_hash) = 1
+            WHEN 'friend' THEN num_nonnulls(white_user_id, white_token_hash, black_user_id, black_token_hash) >= 1
+          END
+        )
+      `);
+    }
     // Game completion locks the game before the player accounts.
     await ensureUserRatingColumns(client);
   }).catch((error) => {

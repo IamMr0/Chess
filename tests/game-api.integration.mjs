@@ -236,6 +236,61 @@ test("difficulty is validated before the server checks for a bot model", async (
   assert.equal((await start("local")).data.difficulty, null);
 });
 
+test("an invite host can choose Black or get a random seat", async () => {
+  await send("", "", { mode: "friend", side: "green" }, 400);
+  await send("", "", { mode: "local", side: "b" }, 400);
+
+  for (const side of ["b", "random"]) {
+    const { data, cookie: host } = await send("", "", { mode: "friend", side });
+    assert.ok(["w", "b"].includes(data.seat));
+    if (side === "b") assert.equal(data.seat, "b");
+    const room = "/" + data.code;
+    const otherSeat = data.seat === "b" ? "w" : "b";
+    const waiting = (await send(room)).data;
+    assert.equal(waiting.status, "waiting");
+    assert.equal(waiting.seat, null);
+    assert.equal(waiting.openSeat, otherSeat);
+    assert.equal((await send(room, host)).data.seat, data.seat);
+
+    const joined = await send(room + "/join", "", {});
+    assert.equal(joined.data.seat, otherSeat);
+    assert.equal(joined.data.status, "active");
+    assert.equal(joined.data.openSeat, null);
+    const [white, black] = data.seat === "b" ? [joined.cookie, host] : [host, joined.cookie];
+    await move(room, black, joined.data.version, "e2e4", 409);
+    await move(room, white, joined.data.version, "e2e4");
+    const reply = await move(room, black, joined.data.version + 1, "e7e5");
+    assert.equal(reply.data.seat, "b");
+    assert.equal(reply.data.moves.length, 2);
+  }
+});
+
+test("the computer opens as White when the account plays Black", async (t) => {
+  const catalog = (await api("/models")).data;
+  const model = catalog.models.find((option) => option.installed)?.id;
+  if (!model) return t.skip("Install an Ollama model to test bot play.");
+  const user = (await api("/auth/register", "", credentials())).cookie;
+  const { data } = await send("", user, { mode: "bot", model, side: "b" });
+  const room = "/" + data.code;
+  assert.equal(data.seat, "b");
+  assert.equal(data.turn, "w");
+  assert.equal(data.version, 0);
+  await move(room, user, 0, "e2e4", 409);
+  const opening = (await send(room + "/bot", user, { version: 0 })).data;
+  assert.equal(opening.seat, "b");
+  assert.equal(opening.turn, "b");
+  assert.equal(opening.moves.length, 1);
+  assert.deepEqual((await send(room + "/bot", user, { version: 0 })).data, opening);
+  await send(room + "/bot", user, { version: 1 }, 409);
+
+  const position = new Chess();
+  position.move(opening.moves[0]);
+  await move(room, user, 1, position.moves({ verbose: true })[0].lan);
+  assert.equal((await send(room, user)).data.seat, "b");
+  assert.equal((await send("/profile", user)).data.matches[0].seat, "b");
+  await api("/auth/logout", user, {});
+});
+
 test("each level plays a legal reply and persists through reload and history", async (t) => {
   const catalog = (await api("/models")).data;
   const model = catalog.models.find((option) => option.installed)?.id;

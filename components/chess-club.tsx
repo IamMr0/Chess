@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Chess, type Color, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ChessBoard } from "./chess-board";
-import { canReview, type GameView, type RecentGame } from "@/lib/game-types";
+import { canReview, type GameView, type RecentGame, type SideChoice } from "@/lib/game-types";
 import { levels, type Difficulty } from "@/lib/difficulty";
 import { eloDelta } from "@/lib/leaderboard";
 import { normalizeRoomCode, parseRoomInput } from "@/lib/room-code";
@@ -55,6 +55,7 @@ function PlayDesk({ roomCode }: { roomCode?: string }) {
   const router = useRouter();
   const [game, setGame] = useState<GameView | null>(null);
   const [mode, setMode] = useState<"friend" | "bot">("friend");
+  const [side, setSide] = useState<SideChoice>("w");
   const [ratedInvite, setRatedInvite] = useState(true);
   const [openModels, setOpenModels] = useState(false);
   const [roomInput, setRoomInput] = useState("");
@@ -186,7 +187,8 @@ function PlayDesk({ roomCode }: { roomCode?: string }) {
 
   function createGame(mode: GameView["mode"], model?: string, difficulty?: Difficulty) {
     const rated = mode === "friend" ? !!user && ratedInvite : undefined;
-    void mutate(`create-${mode}`, () => request<GameView>("/api/games", { mode, model, difficulty, rated }), (created) => {
+    const body = { mode, model, difficulty, rated, side: mode === "local" ? undefined : side };
+    void mutate(`create-${mode}`, () => request<GameView>("/api/games", body), (created) => {
       router.push(roomHref(created.code));
     });
   }
@@ -252,14 +254,15 @@ function PlayDesk({ roomCode }: { roomCode?: string }) {
     setPromotion(null);
   }
 
-  const canJoin = game?.mode === "friend" && game.status === "waiting" && !game.seat;
+  const openSeat = game?.openSeat;
+  const canJoin = game?.status === "waiting" && openSeat && !game.seat;
   const spectator = game && !game.seat && !canJoin;
   const gameStatus = game?.status === "finished"
     ? "Game over"
     : busy === "move"
       ? "Playing move…"
-      : game?.status === "waiting"
-      ? canJoin ? "A seat is open" : "Waiting for Black"
+      : game?.status === "waiting" && openSeat
+      ? canJoin ? "A seat is open" : `Waiting for ${seatName(openSeat)}`
       : botTurn
         ? botError ? "Computer turn interrupted" : "Computer is thinking…"
         : game?.seat === game?.turn
@@ -273,6 +276,14 @@ function PlayDesk({ roomCode }: { roomCode?: string }) {
   const localGame = game?.mode === "local";
   const resultLabel: Record<string, string> = { "1-0": "White wins", "0-1": "Black wins", "1/2-1/2": "Draw", "½-½": "Draw" };
   const result = game?.result ? resultLabel[game.result] ?? game.result : null;
+  const sidePicker = <label className="side-picker">
+    <span className="field-label">Your side</span>
+    <select value={side} disabled={!!busy} onChange={(event) => setSide(event.target.value as SideChoice)}>
+      <option value="w">White</option>
+      <option value="b">Black</option>
+      <option value="random">Random</option>
+    </select>
+  </label>;
 
   return (
       <main className="club-main">
@@ -304,6 +315,7 @@ function PlayDesk({ roomCode }: { roomCode?: string }) {
                   <button type="button" className="button primary" disabled={!!busy} onClick={() => createGame("local")}>
                     {busy === "create-local" ? "Starting game…" : "Play on this computer"}<Icon name="arrow" />
                   </button>
+                  {sidePicker}
                   <button type="button" className="button secondary" disabled={!!busy} onClick={() => createGame("friend")}>
                     {busy === "create-friend" ? "Creating room…" : "Create an invite room"}<Icon name="link" />
                   </button>
@@ -323,6 +335,7 @@ function PlayDesk({ roomCode }: { roomCode?: string }) {
                 </form>
               </div>
               <div className="desk-content" id="bot-desk" hidden={mode !== "bot"}>
+                {sidePicker}
                 {openModels && <ModelDesk onPlay={(model, difficulty) => createGame("bot", model, difficulty)} creating={!!busy} />}
               </div>
               {actionError && <p className="error-message desk-error" role="alert">{actionError}</p>}
@@ -356,7 +369,7 @@ function PlayDesk({ roomCode }: { roomCode?: string }) {
                     : "If both players sign in, the result updates their Elo and shows both usernames on the leaderboard."}
                 </p>}
                 {canJoin && <button type="button" className="button primary" onClick={joinRoom} disabled={!!busy}>
-                  {busy === "join" ? "Taking your seat…" : "Join as Black"}<Icon name="arrow" />
+                  {busy === "join" ? "Taking your seat…" : `Join as ${seatName(openSeat)}`}<Icon name="arrow" />
                 </button>}
                 {game?.status === "finished" && result && <p className="room-result">{result}</p>}
                 {game?.ratingChange && <Link className="room-rating" href="/leaderboard">

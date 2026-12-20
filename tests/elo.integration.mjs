@@ -72,16 +72,18 @@ function match(history, game, status, rated, ratingChange) {
 }
 
 async function ratedRoom(white, black, options = {}) {
-  const { data: waiting } = await games("", white.cookie, { mode: "friend", ...options });
+  const hostsBlack = options.side === "b";
+  const [host, guest] = hostsBlack ? [black, white] : [white, black];
+  const { data: waiting } = await games("", host.cookie, { mode: "friend", ...options });
   assert.equal(waiting.status, "waiting");
   assertRating(waiting, true);
-  const selfJoin = (await join(waiting, white.cookie)).data;
-  assert.equal(selfJoin.seat, "w");
+  const selfJoin = (await join(waiting, host.cookie)).data;
+  assert.equal(selfJoin.seat, hostsBlack ? "b" : "w");
   assert.equal(selfJoin.status, "waiting");
   assertRating(selfJoin, true);
-  const { data: active } = await join(waiting, black.cookie);
+  const { data: active } = await join(waiting, guest.cookie);
   assert.equal(active.status, "active");
-  assert.equal(active.seat, "b");
+  assert.equal(active.seat, hostsBlack ? "w" : "b");
   assertRating(active, true);
   return active;
 }
@@ -125,7 +127,7 @@ test("live Elo integration", {
   assert.deepEqual((await leaderboard(observer.cookie)).viewer, unranked);
   assert.deepEqual((await profile(observer.cookie)).rating, unranked);
 
-  let beforeMate = await ratedRoom(a, b);
+  let beforeMate = await ratedRoom(a, b, { side: "b" });
   for (const [cookie, uci] of [[a.cookie, "f2f3"], [b.cookie, "e7e5"], [a.cookie, "g2g4"]]) {
     beforeMate = (await move(beforeMate, cookie, uci)).data;
     assert.equal(beforeMate.status, "active");

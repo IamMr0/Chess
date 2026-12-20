@@ -172,6 +172,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .desk-content { padding: 20px; }
 .friend-actions { display: grid; gap: 8px; }
 .friend-actions .secondary { justify-content: space-between; }
+.side-picker { display: block; }
+.side-picker + .model-desk { margin-top: 14px; }
 .rated-invite { display: flex; align-items: flex-start; gap: 9px; margin-top: 4px; cursor: pointer; font-size: 13px; }
 .rated-invite input { flex: none; min-height: 0; width: 16px; height: 16px; margin: 2px 0; cursor: pointer; accent-color: var(--ink); }
 .rated-invite small { display: block; color: var(--muted); margin-top: 2px; font-size: 12px; line-height: 1.45; }
